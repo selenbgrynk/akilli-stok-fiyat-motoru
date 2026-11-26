@@ -1,0 +1,404 @@
+import streamlit as st
+import pandas as pd
+import numpy as np
+import io
+import statsmodels.api as sm
+from statsmodels.stats.diagnostic import het_breuschpagan
+from statsmodels.stats.stattools import durbin_watson, jarque_bera
+from statsmodels.stats.outliers_influence import variance_inflation_factor
+import plotly.graph_objects as go
+import plotly.express as px
+
+# --- SAYFA YAPILANDIRMASI VE ÖZEL CSS ---
+st.set_page_config(page_title="StockPulse AI | Akıllı Stok & Fiyat Motoru", layout="wide",
+                   initial_sidebar_state="expanded")
+
+st.markdown("""
+<style>
+    div[data-testid="stMetric"] {
+        background-color: rgba(255, 255, 255, 0.04);
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        padding: 16px 20px;
+        border-radius: 12px;
+        box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
+    }
+    .info-card {
+        background-color: rgba(255, 255, 255, 0.03);
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        padding: 22px;
+        border-radius: 12px;
+        height: 100%;
+    }
+    .info-card h4 {
+        margin-top: 0;
+        color: #FF9F1C;
+    }
+    .demo-box {
+        background-color: rgba(255, 159, 28, 0.08);
+        border: 1px dashed rgba(255, 159, 28, 0.4);
+        padding: 14px;
+        border-radius: 10px;
+        margin-top: 10px;
+    }
+</style>
+""", unsafe_allow_html=True)
+
+if 'df' not in st.session_state:
+    st.session_state.df = None
+
+# --- SOL KONTROL PANELİ (SIDEBAR) ---
+with st.sidebar:
+    st.header("1. Kendi Verinizi Yükleyin")
+    st.caption("Dosyanızda şu 4 sütun yer almalıdır: `Tarih`, `Urun_Adi`, `Satis_Adedi`, `Birim_Fiyat`.")
+
+    uploaded_file = st.file_uploader("Satış Dosyanızı Seçin (CSV veya Excel)", type=["csv", "xlsx"])
+
+    sablon_df = pd.DataFrame({
+        "Tarih": ["2026-11-01", "2026-11-02", "2026-11-03"],
+        "Urun_Adi": ["Beyaz Keten Pantolon", "Beyaz Keten Pantolon", "Siyah Crop Top"],
+        "Satis_Adedi": [14, 22, 35],
+        "Birim_Fiyat": [850.0, 850.0, 420.0]
+    })
+
+    excel_buffer = io.BytesIO()
+    with pd.ExcelWriter(excel_buffer, engine='openpyxl') as writer:
+        sablon_df.to_excel(writer, index=False, sheet_name='Satis_Verisi')
+    excel_data = excel_buffer.getvalue()
+
+    st.markdown("**Örnek Veri Şablonunu İndir:**")
+    s_col1, s_col2 = st.columns(2)
+    with s_col1:
+        st.download_button(
+            label="CSV Şablon",
+            data=sablon_df.to_csv(index=False).encode('utf-8'),
+            file_name="satis_sablonu.csv",
+            mime="text/csv",
+            use_container_width=True
+        )
+    with s_col2:
+        st.download_button(
+            label="Excel Şablon",
+            data=excel_data,
+            file_name="satis_sablonu.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            use_container_width=True
+        )
+
+    st.divider()
+
+    # --- HIZLI DEMO / TEST BÖLÜMÜ ---
+    st.header("2. Hızlı Sistem Testi")
+    st.markdown("""
+    <div class="demo-box">
+        <small>Henüz elinizde hazır bir satış dosyası yoksa, sistemin algoritmalarını 15 farklı e-ticaret ürününün gerçek verisiyle tek tıkla test edebilirsiniz.</small>
+    </div>
+    """, unsafe_allow_html=True)
+    st.write("")
+    if st.button("Örnek Veri Setiyle Canlı Test Et", type="primary", use_container_width=True):
+        st.session_state.df = pd.read_csv("ornek_eticaret_verisi.csv")
+
+    st.divider()
+    st.caption("Geliştirici: Selen Bağrıyanık")
+
+if uploaded_file is not None:
+    st.session_state.df = pd.read_csv(uploaded_file) if uploaded_file.name.endswith('.csv') else pd.read_excel(
+        uploaded_file)
+
+df = st.session_state.df
+
+# --- ÜST HERO BAŞLIK ALANI ---
+st.title("Akıllı Talep Tahmini ve Dinamik Fiyatlandırma Motoru")
+st.markdown(
+    "Geçmiş satış verilerinizdeki **mevsimselliği**, **hafta sonu döngülerini** ve **ani kampanya sıçramalarını** "
+    "istatistiksel modellerle analiz ederek önümüzdeki 30 günün ideal sipariş ve fiyat stratejisini oluşturun."
+)
+
+# --- HENÜZ VERİ YÜKLENMEDİYSE AÇILIŞ EKRANI ---
+if df is None:
+    st.info(
+        "Başlamak için sol menüden kendi satış dosyanızı yükleyin veya alt bölümdeki **'Örnek Veri Setiyle Canlı Test Et'** butonuna tıklayın.")
+    st.markdown("### Sistem Nasıl Çalışır?")
+
+    c1, c2, c3 = st.columns(3)
+    with c1:
+        st.markdown("""
+        <div class="info-card">
+            <h4>1. Aykırı Değer Korumalı Tahmin</h4>
+            <p>E-ticaretteki tek günlük viral patlamalar veya toptan siparişler klasik ortalamaları bozar. Sistem, <b>Huber T ağırlıklı Robust Regresyon (RLM)</b> kullanarak gerçek talep trendini gürültüden arındırır.</p>
+        </div>
+        """, unsafe_allow_html=True)
+    with c2:
+        st.markdown("""
+        <div class="info-card">
+            <h4>2. Kademeli Dinamik Fiyatlama</h4>
+            <p>Talebin hızlandığı ürünlerde kâr marjını artırmak için <b>%5-%20 arası fiyat artışı</b>; talep yavaşlaması veya sezon geçişi tespit edilen ürünlerde ise ölü sermayeyi önlemek için <b>stok eritme indirimi</b> önerir.</p>
+        </div>
+        """, unsafe_allow_html=True)
+    with c3:
+        st.markdown("""
+        <div class="info-card">
+            <h4>3. İstatistiksel Varsayım Denetimi</h4>
+            <p>Arka planda çalışan motor; otokorelasyon (<b>Durbin-Watson</b>), değişen varyans (<b>Breusch-Pagan</b>), normallik (<b>Jarque-Bera</b>) ve <b>VIF</b> testlerini otomatik çalıştırarak model güvenilirliğini raporlar.</p>
+        </div>
+        """, unsafe_allow_html=True)
+
+
+# --- YARDIMCI MODEL FONKSİYONU ---
+def prepare_and_fit(u_df):
+    u_df = u_df.sort_values('Tarih')
+    full_idx = pd.date_range(u_df['Tarih'].min(), u_df['Tarih'].max(), freq='D')
+    daily = u_df.set_index('Tarih').reindex(full_idx).fillna({'Satis_Adedi': 0})
+    daily['Birim_Fiyat'] = daily['Birim_Fiyat'].ffill().bfill()
+    daily = daily.reset_index().rename(columns={'index': 'Tarih'})
+
+    daily['Gun_Index'] = np.arange(len(daily))
+    daily['Hafta_Sonu'] = daily['Tarih'].dt.dayofweek.isin([5, 6]).astype(int)
+    daily['Ay'] = daily['Tarih'].dt.month
+    daily['Lag_7'] = daily['Satis_Adedi'].shift(7).bfill()
+    daily['Rolling_14'] = daily['Satis_Adedi'].rolling(14, min_periods=1).mean()
+
+    features = ['Gun_Index', 'Hafta_Sonu', 'Ay', 'Lag_7', 'Rolling_14']
+    X = sm.add_constant(daily[features])
+    y = daily['Satis_Adedi']
+
+    ols_model = sm.OLS(y, X).fit()
+    rlm_model = sm.RLM(y, X, M=sm.robust.norms.HuberT()).fit()
+
+    son_tarih = daily['Tarih'].max()
+    gelecek_tarihler = pd.date_range(son_tarih + pd.Timedelta(days=1), periods=30, freq='D')
+    gelecek_df = pd.DataFrame({
+        'const': 1.0,
+        'Gun_Index': np.arange(len(daily), len(daily) + 30),
+        'Hafta_Sonu': gelecek_tarihler.dayofweek.isin([5, 6]).astype(int),
+        'Ay': gelecek_tarihler.month,
+        'Lag_7': daily['Satis_Adedi'].tail(7).mean(),
+        'Rolling_14': daily['Satis_Adedi'].tail(14).mean()
+    })
+    tahminler = np.maximum(0, rlm_model.predict(gelecek_df))
+
+    return daily, X, y, ols_model, rlm_model, gelecek_tarihler, tahminler
+
+
+# --- ANALİZ SONUÇ EKRANI ---
+if df is not None:
+    df['Tarih'] = pd.to_datetime(df['Tarih'])
+    urunler = df['Urun_Adi'].unique()
+
+    ozet_listesi = []
+    for urun in urunler:
+        u_df = df[df['Urun_Adi'] == urun]
+        daily, _, _, _, _, _, tahminler = prepare_and_fit(u_df)
+        toplam_tahmin = int(np.round(tahminler.sum()))
+
+        son_30_satis = int(daily.tail(30)['Satis_Adedi'].sum())
+        # Son 120 günlük (4 aylık) ortalama üzerinden dengeli kıyaslama
+        referans_aylik_ort = daily.tail(120)['Satis_Adedi'].mean() * 30
+        degisim_orani = ((toplam_tahmin - referans_aylik_ort) / max(1, referans_aylik_ort)) * 100
+        guncel_fiyat = round(daily['Birim_Fiyat'].iloc[-1], 2)
+
+        if degisim_orani > 20:
+            artis_orani = min(20, max(5, round(degisim_orani * 0.15)))
+            aksiyon = f"Yüksek Talep: Fiyatı %{artis_orani} artır, stoğu güçlendir"
+            onerilen_fiyat = round(guncel_fiyat * (1 + artis_orani / 100), 2)
+            durum = "Fiyat Artışı"
+        elif degisim_orani < -40:
+            aksiyon = "Sert Düşüş / Sezon Sonu: %20 stok eritme indirimi uygula"
+            onerilen_fiyat = round(guncel_fiyat * 0.80, 2)
+            durum = "Stok Eritme"
+        elif degisim_orani < -20:
+            indirim_orani = min(15, max(5, round(abs(degisim_orani) * 0.25)))
+            aksiyon = f"Talep Yavaşlaması: %{indirim_orani} kampanya indirimi önerilir"
+            onerilen_fiyat = round(guncel_fiyat * (1 - indirim_orani / 100), 2)
+            durum = "Stok Eritme"
+        else:
+            aksiyon = "Dengeli Talep: Mevcut fiyatı koru"
+            onerilen_fiyat = guncel_fiyat
+            durum = "Stabil"
+
+        ozet_listesi.append({
+            "Ürün Adı": urun,
+            "Kategori": durum,
+            "Son 30 Gün Satış": son_30_satis,
+            "Gelecek 30 Gün Tahmin": toplam_tahmin,
+            "Tahmini Ciro": round(toplam_tahmin * onerilen_fiyat, 2),
+            "4 Aylık Ort. Fark (%)": round(degisim_orani, 1),
+            "Mevcut Fiyat": guncel_fiyat,
+            "Önerilen Fiyat": onerilen_fiyat,
+            "Strateji Önerisi": aksiyon
+        })
+
+    ozet_df = pd.DataFrame(ozet_listesi)
+
+    # --- ÜST KPI KARTLARI ---
+    st.divider()
+    k1, k2, k3, k4 = st.columns(4)
+    k1.metric("Toplam 30 Günlük Talep", f"{ozet_df['Gelecek 30 Gün Tahmin'].sum():,} Adet")
+    k2.metric("Beklenen 30 Günlük Ciro", f"{ozet_df['Tahmini Ciro'].sum():,.0f} ₺")
+    k3.metric("Fiyat Artış Fırsatı", f"{len(ozet_df[ozet_df['Kategori'] == 'Fiyat Artışı'])} Ürün",
+              delta="Kâr Marjı Artışı")
+    k4.metric("Stok Eritme / İndirim", f"{len(ozet_df[ozet_df['Kategori'] == 'Stok Eritme'])} Ürün",
+              delta="Ölü Stok Önleme", delta_color="inverse")
+
+    st.write("")
+
+    # --- SEKMELİ YAPI (TABS) ---
+    tab1, tab2, tab3 = st.tabs([
+        "Yönetici Özeti ve Aksiyon Tablosu",
+        "Ürün Bazlı Talep ve Haftalık Analiz",
+        "İstatistiksel Model Diagnostikleri (Teknik Rapor)"
+    ])
+
+    # SEKME 1: YÖNETİCİ ÖZETİ
+    with tab1:
+        st.subheader("Tüm Ürünler İçin Dinamik Fiyat ve Sipariş Önerileri")
+        filtre = st.radio("Stratejiye Göre Filtrele:", ["Tümü", "Fiyat Artışı", "Stok Eritme", "Stabil"],
+                          horizontal=True)
+
+        gosterilecek_df = ozet_df if filtre == "Tümü" else ozet_df[ozet_df["Kategori"] == filtre]
+        if gosterilecek_df.empty:
+            st.info(f"Seçili '{filtre}' kategorisinde şu an ürün bulunmuyor.")
+        else:
+            st.dataframe(
+                gosterilecek_df.drop(columns=["Kategori"]),
+                use_container_width=True,
+                hide_index=True
+            )
+            st.download_button(
+                label="Aksiyon Tablosunu İndir (CSV)",
+                data=gosterilecek_df.to_csv(index=False).encode('utf-8'),
+                file_name="30_gunluk_stok_fiyat_stratejisi.csv",
+                mime="text/csv"
+            )
+
+    # SEKME 2: ÜRÜN BAZLI GRAFİKLER
+    with tab2:
+        secilen_urun = st.selectbox("Detaylı grafiğini incelemek istediğiniz ürünü seçin:", urunler)
+        daily, X, y, ols_model, rlm_model, gelecek_tarihler, tahminler = prepare_and_fit(
+            df[df['Urun_Adi'] == secilen_urun])
+
+        urun_bilgi = ozet_df[ozet_df["Ürün Adı"] == secilen_urun].iloc[0]
+        st.info(
+            f"**Önerilen Strateji:** {urun_bilgi['Strateji Önerisi']} | **Mevcut Fiyat:** {urun_bilgi['Mevcut Fiyat']} ₺ → **Önerilen Fiyat:** {urun_bilgi['Önerilen Fiyat']} ₺")
+
+        g_col1, g_col2 = st.columns([2, 1])
+
+        with g_col1:
+            fig = go.Figure()
+            son_90 = daily.tail(90)
+            std_hata = np.std(rlm_model.resid) * 0.5
+            ust_bant = np.round(tahminler + std_hata, 1)
+            alt_bant = np.round(np.maximum(0, tahminler - std_hata), 1)
+
+            fig.add_trace(go.Scatter(
+                x=son_90['Tarih'],
+                y=son_90['Satis_Adedi'],
+                mode='lines',
+                name='Gerçekleşen Satış',
+                line=dict(color='#3A86FF', width=2),
+                hovertemplate='%{y} Adet<extra>Gerçekleşen</extra>'
+            ))
+            fig.add_trace(go.Scatter(
+                x=gelecek_tarihler,
+                y=np.round(tahminler, 1),
+                mode='lines',
+                name='30 Günlük RLM Tahmini',
+                line=dict(dash='dash', color='#FF9F1C', width=3),
+                hovertemplate='%{y:.1f} Adet<extra>Tahmin</extra>'
+            ))
+            fig.add_trace(go.Scatter(
+                x=list(gelecek_tarihler) + list(gelecek_tarihler)[::-1],
+                y=list(ust_bant) + list(alt_bant)[::-1],
+                fill='toself',
+                fillcolor='rgba(255, 159, 28, 0.15)',
+                line=dict(color='rgba(255,255,255,0)'),
+                name='Tahmin Güven Bandı',
+                hoverinfo='skip'
+            ))
+            fig.update_layout(
+                title="90 Günlük Geçmiş ve 30 Günlük Talep Projeksiyonu",
+                xaxis_title="Tarih",
+                yaxis_title="Günlük Satış Adedi",
+                hovermode="x unified",
+                height=400,
+                margin=dict(t=40, b=20)
+            )
+            st.plotly_chart(fig, use_container_width=True)
+
+        with g_col2:
+            gun_isimleri = {0: 'Pzt', 1: 'Sal', 2: 'Çar', 3: 'Per', 4: 'Cum', 5: 'Cmt', 6: 'Paz'}
+            daily['Gun_Adi'] = daily['Tarih'].dt.dayofweek.map(gun_isimleri)
+            gun_ort = daily.groupby(['Gun_Adi'], sort=False)['Satis_Adedi'].mean().reindex(
+                ['Pzt', 'Sal', 'Çar', 'Per', 'Cum', 'Cmt', 'Paz']).reset_index()
+
+            fig_bar = px.bar(gun_ort, x='Gun_Adi', y='Satis_Adedi', title="Günlere Göre Ortalama Satış Yoğunluğu",
+                             color_discrete_sequence=['#2EC4B6'])
+            fig_bar.update_layout(xaxis_title="Haftanın Günü", yaxis_title="Ort. Satış", height=400,
+                                  margin=dict(t=40, b=20))
+            st.plotly_chart(fig_bar, use_container_width=True)
+
+    # SEKME 3: İSTATİSTİKSEL MODEL DİAGNOSTİKLERİ
+    with tab3:
+        st.markdown(
+            f"**İncelenen Ürün:** `{secilen_urun}` | **Gözlem Sayısı (n):** `{len(daily)}` | **OLS Adj. R²:** `{ols_model.rsquared_adj:.3f}` | **Model F-Testi p-değeri:** `{ols_model.f_pvalue:.4f}`")
+
+        c1, c2 = st.columns(2)
+        with c1:
+            st.markdown("#### 1. OLS vs. Robust Regresyon (RLM) Katsayıları")
+            katsayi_df = pd.DataFrame({
+                "Değişken": X.columns,
+                "OLS Katsayı": ols_model.params.values.round(3),
+                "OLS p-değeri": ols_model.pvalues.values.round(4),
+                "RLM (Huber) Katsayı": rlm_model.params.values.round(3),
+                "RLM p-değeri": rlm_model.pvalues.values.round(4)
+            })
+            st.dataframe(katsayi_df, use_container_width=True, hide_index=True)
+
+        with c2:
+            st.markdown("#### 2. Çoklu Doğrusal Bağlantı (VIF) Analizi")
+            vif_df = pd.DataFrame({
+                "Değişken": X.columns[1:],
+                "VIF Değeri": [round(variance_inflation_factor(X.values, i), 2) for i in range(1, X.shape[1])]
+            })
+            vif_df["Durum"] = vif_df["VIF Değeri"].apply(lambda v: "Kabul Edilebilir (< 5)" if v < 5 else (
+                "Orta Düzey (5-10)" if v < 10 else "Yüksek Bağlantı (> 10)"))
+            st.dataframe(vif_df, use_container_width=True, hide_index=True)
+
+        st.markdown("#### 3. Klasik Regresyon Varsayım Testleri (OLS Artıkları Üzerinden)")
+        dw_stat = durbin_watson(ols_model.resid)
+        bp_lm, bp_lm_pvalue, _, _ = het_breuschpagan(ols_model.resid, X)
+        jb_stat, jb_pvalue, _, _ = jarque_bera(ols_model.resid)
+
+        test_df = pd.DataFrame([
+            {
+                "Varsayım / Problem": "Otokorelasyon",
+                "Test Adı": "Durbin-Watson",
+                "Test İstatistiği": round(dw_stat, 3),
+                "p-değeri": "-",
+                "İstatistiksel Yorum": "Pozitif otokorelasyon var (< 1.5)" if dw_stat < 1.5 else (
+                    "Otokorelasyon yok (1.5 - 2.5)" if dw_stat <= 2.5 else "Negatif otokorelasyon (> 2.5)")
+            },
+            {
+                "Varsayım / Problem": "Değişen Varyans (Heteroskedastisite)",
+                "Test Adı": "Breusch-Pagan",
+                "Test İstatistiği": round(bp_lm, 3),
+                "p-değeri": round(bp_lm_pvalue, 4),
+                "İstatistiksel Yorum": "H0 Red: Değişen varyans mevcut (RLM kullanımı doğrulandı)" if bp_lm_pvalue < 0.05 else "H0 Kabul: Sabit varyans"
+            },
+            {
+                "Varsayım / Problem": "Artıkların Normalliği",
+                "Test Adı": "Jarque-Bera",
+                "Test İstatistiği": round(jb_stat, 3),
+                "p-değeri": round(jb_pvalue, 4),
+                "İstatistiksel Yorum": "H0 Red: Artıklar normal dağılmıyor (Aykırı değerler etkili)" if jb_pvalue < 0.05 else "H0 Kabul: Artıklar normal dağılıyor"
+            }
+        ])
+        st.dataframe(test_df, use_container_width=True, hide_index=True)
+
+        st.info(
+            "**Metodolojik Not (Neden RLM Seçildi?):** E-ticaret satış verilerinde kampanya günleri nedeniyle "
+            "sıfır satışlı günler çoğunluktadır ve tekil yüksek siparişler (aykırı değerler) mevcuttur. "
+            "Breusch-Pagan (değişen varyans) ve Jarque-Bera (normallik sapması) testlerinde görülen varsayım "
+            "ihlalleri nedeniyle klasik OLS tahminleri yanlı hale gelmektedir. Logaritmik dönüşüm sıfır değerlerde "
+            "geri dönüşüm sapması (smearing bias) yarattığı için, projeksiyonlarda aykırı değer ağırlıklarını "
+            "otomatik baskılayan **Huber T ağırlıklı Robust Regresyon (RLM)** tercih edilmiştir."
+        )
