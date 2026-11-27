@@ -12,7 +12,7 @@ import plotly.graph_objects as go
 import plotly.express as px
 
 # --- SAYFA YAPILANDIRMASI VE ÖZEL CSS ---
-st.set_page_config(page_title="StockPulse AI | Akıllı Stok & Fiyat Motoru", layout="wide", initial_sidebar_state="expanded")
+st.set_page_config(page_title="StockPulse | Akıllı Stok & Fiyat Motoru", layout="wide", initial_sidebar_state="expanded")
 
 st.markdown("""
 <style>
