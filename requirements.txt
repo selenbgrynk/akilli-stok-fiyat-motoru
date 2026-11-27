@@ -2,5 +2,6 @@ streamlit
 pandas
 numpy
 statsmodels
+scipy
 plotly
 openpyxl
