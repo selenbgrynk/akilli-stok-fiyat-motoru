@@ -2,7 +2,7 @@
 
 E-ticaret mağazalarının geçmiş satış verilerindeki mevsimselliği, durağanlık yapısını, otokorelasyonu ve kampanya kaynaklı aykırı sıçramaları istatistiksel testlerle analiz ederek gelecek 30 günün stok ve fiyat stratejisini oluşturan karar destek uygulaması.
 
-**Canlı Uygulama Linki:** [Uygulamayı Tarayıcıda Aç]([https://senin-linkin.streamlit.app](https://akilli-stok-fiyat-motoru.streamlit.app/#akilli-talep-tahmini-ve-dinamik-fiyatlandirma-motoru))
+**Canlı Uygulama Linki:** [Uygulamayı Tarayıcıda Aç](https://akilli-stok-fiyat-motoru.streamlit.app/#akilli-talep-tahmini-ve-dinamik-fiyatlandirma-motoru)
 
 ## Öne Çıkan Özellikler
 * **Aykırı Değer Korumalı Tahmin (RLM):** Kampanya günlerindeki tekil satış sıçramalarının modeli saptırmasını önlemek için klasik OLS yerine **Huber T ağırlıklı Robust Linear Model (RLM)** kullanır.
