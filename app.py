@@ -50,15 +50,16 @@ if 'df' not in st.session_state:
 # --- SOL KONTROL PANELİ (SIDEBAR) ---
 with st.sidebar:
     st.header("1. Kendi Verinizi Yükleyin")
-    st.caption("Dosyanızda şu 4 sütun yer almalıdır: `Tarih`, `Urun_Adi`, `Satis_Adedi`, `Birim_Fiyat`.")
+    st.caption("Zorunlu sütunlar: `Tarih`, `Urun_Adi`, `Satis_Adedi`, `Birim_Fiyat`. Opsiyonel: `Stok_Durumu` (1: Stokta, 0: Tükendi).")
     
     uploaded_file = st.file_uploader("Satış Dosyanızı Seçin (CSV veya Excel)", type=["csv", "xlsx"])
     
     sablon_df = pd.DataFrame({
         "Tarih": ["2026-11-01", "2026-11-02", "2026-11-03"],
         "Urun_Adi": ["Beyaz Keten Pantolon", "Beyaz Keten Pantolon", "Siyah Crop Top"],
-        "Satis_Adedi": [14, 22, 35],
-        "Birim_Fiyat": [850.0, 850.0, 420.0]
+        "Satis_Adedi": [14, 0, 35],
+        "Birim_Fiyat": [850.0, 850.0, 420.0],
+        "Stok_Durumu": [1, 0, 1]
     })
     
     excel_buffer = io.BytesIO()
@@ -91,12 +92,21 @@ with st.sidebar:
     st.header("2. Hızlı Sistem Testi")
     st.markdown("""
     <div class="demo-box">
-        <small>Henüz elinizde hazır bir satış dosyası yoksa, sistemin algoritmalarını 15 farklı e-ticaret ürününün gerçek verisiyle tek tıkla test edebilirsiniz.</small>
+        <small>Henüz elinizde hazır bir satış dosyası yoksa, sistemin algoritmalarını 15 farklı e-ticaret ürününün verisiyle (stok tükenme günleri dahil) tek tıkla test edebilirsiniz.</small>
     </div>
     """, unsafe_allow_html=True)
     st.write("")
     if st.button("Örnek Veri Setiyle Canlı Test Et", type="primary", use_container_width=True):
-        st.session_state.df = pd.read_csv("ornek_eticaret_verisi.csv")
+        demo_df = pd.read_csv("ornek_eticaret_verisi.csv")
+        if 'Stok_Durumu' not in demo_df.columns:
+            # Sıfır satışlı günlerin bir kısmını stok tükenmesi (0) olarak simüle et
+            np.random.seed(42)
+            demo_df['Stok_Durumu'] = np.where(
+                (demo_df['Satis_Adedi'] == 0) & (np.random.rand(len(demo_df)) < 0.65),
+                0,
+                1
+            )
+        st.session_state.df = demo_df
     
     st.divider()
     st.caption("Geliştirici: Selen Bağrıyanık")
@@ -109,8 +119,8 @@ df = st.session_state.df
 # --- ÜST HERO BAŞLIK ALANI ---
 st.title("Akıllı Talep Tahmini ve Dinamik Fiyatlandırma Motoru")
 st.markdown(
-    "Geçmiş satış verilerinizdeki **mevsimselliği**, **hafta sonu döngülerini** ve **ani kampanya sıçramalarını** "
-    "istatistiksel modellerle analiz ederek önümüzdeki 30 günün ideal sipariş ve fiyat stratejisini oluşturun."
+    "Geçmiş satış verilerinizdeki **mevsimselliği**, **hafta sonu döngülerini**, **stok tükenme (sansürlenmiş talep) etkisini** "
+    "ve **ani kampanya sıçramalarını** istatistiksel modellerle analiz ederek önümüzdeki 30 günün ideal sipariş ve fiyat stratejisini oluşturun."
 )
 
 # --- HENÜZ VERİ YÜKLENMEDİYSE AÇILIŞ EKRANI ---
@@ -122,8 +132,8 @@ if df is None:
     with c1:
         st.markdown("""
         <div class="info-card">
-            <h4>1. Aykırı Değer Korumalı Tahmin</h4>
-            <p>E-ticaretteki tek günlük viral patlamalar veya toptan siparişler klasik ortalamaları bozar. Sistem, <b>Huber T ağırlıklı Robust Regresyon (RLM)</b> kullanarak gerçek talep trendini gürültüden arındırır.</p>
+            <h4>1. Aykırı Değer & Sansürlenmiş Talep Koruması</h4>
+            <p>Tek günlük kampanya patlamalarını <b>Huber T ağırlıklı Robust Regresyon (RLM)</b> ile baskılar; opsiyonel <code>Stok_Durumu</code> değişkeni ile stok yokluğu kaynaklı sıfır satışların gerçek talebi aşağı çekmesini önler.</p>
         </div>
         """, unsafe_allow_html=True)
     with c2:
@@ -144,9 +154,20 @@ if df is None:
 # --- YARDIMCI MODEL FONKSİYONU ---
 def prepare_and_fit(u_df):
     u_df = u_df.sort_values('Tarih')
+    has_stock_col = 'Stok_Durumu' in u_df.columns
+    
     full_idx = pd.date_range(u_df['Tarih'].min(), u_df['Tarih'].max(), freq='D')
-    daily = u_df.set_index('Tarih').reindex(full_idx).fillna({'Satis_Adedi': 0})
+    daily = u_df.set_index('Tarih').reindex(full_idx)
+    daily['Satis_Adedi'] = daily['Satis_Adedi'].fillna(0)
     daily['Birim_Fiyat'] = daily['Birim_Fiyat'].ffill().bfill()
+    
+    if has_stock_col:
+        # Eksik günlerde satış yoksa varsayılan 1 (stokta var), girilmişse kendi değeri
+        daily['Stok_Durumu'] = daily['Stok_Durumu'].fillna(1).astype(int)
+        # Stok_Durumu sütunu tamamen sabit (hepsi 1 veya hepsi 0) ise tekillik (singular matrix) önlemek için çıkar
+        if daily['Stok_Durumu'].nunique() < 2:
+            has_stock_col = False
+            
     daily = daily.reset_index().rename(columns={'index': 'Tarih'})
     
     daily['Gun_Index'] = np.arange(len(daily))
@@ -157,6 +178,9 @@ def prepare_and_fit(u_df):
     daily['Rolling_14'] = daily['Satis_Adedi'].rolling(14, min_periods=1).mean()
     
     features = ['Gun_Index', 'Hafta_Sonu', 'Ay', 'Lag_7', 'Rolling_14']
+    if has_stock_col:
+        features.append('Stok_Durumu')
+        
     X = sm.add_constant(daily[features])
     y = daily['Satis_Adedi']
     
@@ -165,17 +189,31 @@ def prepare_and_fit(u_df):
     
     son_tarih = daily['Tarih'].max()
     gelecek_tarihler = pd.date_range(son_tarih + pd.Timedelta(days=1), periods=30, freq='D')
-    gelecek_df = pd.DataFrame({
+    
+    # Geçmiş referans ortalamaları stokta olunan günlere göre hesapla (sansürlenmiş talep düzeltmesi)
+    if has_stock_col and (daily['Stok_Durumu'] == 1).sum() > 0:
+        stoklu_gunler = daily[daily['Stok_Durumu'] == 1]
+        lag7_ref = stoklu_gunler['Satis_Adedi'].tail(7).mean()
+        roll14_ref = stoklu_gunler['Satis_Adedi'].tail(14).mean()
+    else:
+        lag7_ref = daily['Satis_Adedi'].tail(7).mean()
+        roll14_ref = daily['Satis_Adedi'].tail(14).mean()
+        
+    gelecek_dict = {
         'const': 1.0,
         'Gun_Index': np.arange(len(daily), len(daily) + 30),
         'Hafta_Sonu': gelecek_tarihler.dayofweek.isin([5, 6]).astype(int),
         'Ay': gelecek_tarihler.month,
-        'Lag_7': daily['Satis_Adedi'].tail(7).mean(),
-        'Rolling_14': daily['Satis_Adedi'].tail(14).mean()
-    })
+        'Lag_7': lag7_ref,
+        'Rolling_14': roll14_ref
+    }
+    if has_stock_col:
+        gelecek_dict['Stok_Durumu'] = 1  # Gelecek 30 günün tahmini stok mevcutken yapılır
+        
+    gelecek_df = pd.DataFrame(gelecek_dict)
     tahminler = np.maximum(0, rlm_model.predict(gelecek_df))
     
-    return daily, X, y, ols_model, rlm_model, gelecek_tarihler, tahminler
+    return daily, X, y, ols_model, rlm_model, gelecek_tarihler, tahminler, has_stock_col
 
 # --- ANALİZ SONUÇ EKRANI ---
 if df is not None:
@@ -185,11 +223,16 @@ if df is not None:
     ozet_listesi = []
     for urun in urunler:
         u_df = df[df['Urun_Adi'] == urun]
-        daily, _, _, _, _, _, tahminler = prepare_and_fit(u_df)
+        daily, _, _, _, _, _, tahminler, has_stock_col = prepare_and_fit(u_df)
         toplam_tahmin = int(np.round(tahminler.sum()))
         
         son_30_satis = int(daily.tail(30)['Satis_Adedi'].sum())
-        referans_aylik_ort = daily.tail(120)['Satis_Adedi'].mean() * 30
+        son_120 = daily.tail(120)
+        if has_stock_col and (son_120['Stok_Durumu'] == 1).sum() > 0:
+            referans_aylik_ort = son_120[son_120['Stok_Durumu'] == 1]['Satis_Adedi'].mean() * 30
+        else:
+            referans_aylik_ort = son_120['Satis_Adedi'].mean() * 30
+            
         degisim_orani = ((toplam_tahmin - referans_aylik_ort) / max(1, referans_aylik_ort)) * 100
         guncel_fiyat = round(daily['Birim_Fiyat'].iloc[-1], 2)
         
@@ -267,10 +310,11 @@ if df is not None:
     # SEKME 2: ÜRÜN BAZLI GRAFİKLER
     with tab2:
         secilen_urun = st.selectbox("Detaylı grafiğini incelemek istediğiniz ürünü seçin:", urunler)
-        daily, X, y, ols_model, rlm_model, gelecek_tarihler, tahminler = prepare_and_fit(df[df['Urun_Adi'] == secilen_urun])
+        daily, X, y, ols_model, rlm_model, gelecek_tarihler, tahminler, has_stock_col = prepare_and_fit(df[df['Urun_Adi'] == secilen_urun])
         
         urun_bilgi = ozet_df[ozet_df["Ürün Adı"] == secilen_urun].iloc[0]
-        st.info(f"**Önerilen Strateji:** {urun_bilgi['Strateji Önerisi']} | **Mevcut Fiyat:** {urun_bilgi['Mevcut Fiyat']} ₺ → **Önerilen Fiyat:** {urun_bilgi['Önerilen Fiyat']} ₺")
+        stok_notu = " | **Sansürlenmiş Talep Düzeltmesi:** Aktif (`Stok_Durumu` kukla değişkeni)" if has_stock_col else ""
+        st.info(f"**Önerilen Strateji:** {urun_bilgi['Strateji Önerisi']} | **Mevcut Fiyat:** {urun_bilgi['Mevcut Fiyat']} ₺ → **Önerilen Fiyat:** {urun_bilgi['Önerilen Fiyat']} ₺{stok_notu}")
         
         g_col1, g_col2 = st.columns([2, 1])
         
@@ -293,7 +337,7 @@ if df is not None:
                 x=gelecek_tarihler, 
                 y=np.round(tahminler, 1), 
                 mode='lines', 
-                name='30 Günlük RLM Tahmini', 
+                name='30 Günlük RLM Tahmini (Stokta)', 
                 line=dict(dash='dash', color='#FF9F1C', width=3),
                 hovertemplate='%{y:.1f} Adet<extra>Tahmin</extra>'
             ))
@@ -319,145 +363,4 @@ if df is not None:
         with g_col2:
             gun_isimleri = {0: 'Pzt', 1: 'Sal', 2: 'Çar', 3: 'Per', 4: 'Cum', 5: 'Cmt', 6: 'Paz'}
             daily['Gun_Adi'] = daily['Tarih'].dt.dayofweek.map(gun_isimleri)
-            gun_ort = daily.groupby(['Gun_Adi'], sort=False)['Satis_Adedi'].mean().reindex(['Pzt', 'Sal', 'Çar', 'Per', 'Cum', 'Cmt', 'Paz']).reset_index()
-            
-            fig_bar = px.bar(
-                gun_ort, 
-                x='Gun_Adi', 
-                y='Satis_Adedi', 
-                title="Günlere Göre Ortalama Satış Yoğunluğu", 
-                color_discrete_sequence=['#2EC4B6']
-            )
-            fig_bar.update_traces(hovertemplate='%{y:.1f} Adet<extra></extra>')
-            fig_bar.update_layout(
-                xaxis_title="Haftanın Günü", 
-                yaxis_title="Ort. Satış", 
-                height=400, 
-                margin=dict(t=40, b=20)
-            )
-            st.plotly_chart(fig_bar, use_container_width=True)
-
-    # SEKME 3: İSTATİSTİKSEL MODEL DİAGNOSTİKLERİ
-    with tab3:
-        st.markdown(f"**İncelenen Ürün:** `{secilen_urun}` | **Gözlem Sayısı (n):** `{len(daily)}` | **OLS Adj. R²:** `{ols_model.rsquared_adj:.3f}` | **Model F-Testi p-değeri:** `{ols_model.f_pvalue:.4f}`")
-        
-        c1, c2 = st.columns(2)
-        with c1:
-            st.markdown("#### 1. OLS vs. Robust Regresyon (RLM) Katsayıları")
-            katsayi_df = pd.DataFrame({
-                "Değişken": X.columns,
-                "OLS Katsayı": ols_model.params.values.round(3),
-                "OLS p-değeri": ols_model.pvalues.values.round(4),
-                "RLM (Huber) Katsayı": rlm_model.params.values.round(3),
-                "RLM p-değeri": rlm_model.pvalues.values.round(4)
-            })
-            st.dataframe(katsayi_df, use_container_width=True, hide_index=True)
-            
-        with c2:
-            st.markdown("#### 2. Çoklu Doğrusal Bağlantı (VIF) Analizi")
-            vif_df = pd.DataFrame({
-                "Değişken": X.columns[1:],
-                "VIF Değeri": [round(variance_inflation_factor(X.values, i), 2) for i in range(1, X.shape[1])]
-            })
-            vif_df["Durum"] = vif_df["VIF Değeri"].apply(lambda v: "Kabul Edilebilir (< 5)" if v < 5 else ("Orta Düzey (5-10)" if v < 10 else "Yüksek Bağlantı (> 10)"))
-            st.dataframe(vif_df, use_container_width=True, hide_index=True)
-            
-        st.markdown("#### 3. Mevsimsellik, Durağanlık ve Regresyon Varsayım Testleri")
-        
-        # 1. Haftalık Mevsimsellik (Kruskal-Wallis)
-        gun_gruplari = [g['Satis_Adedi'].values for _, g in daily.groupby('Haftanin_Gunu') if len(g) > 0]
-        kw_gun_stat, kw_gun_p = stats.kruskal(*gun_gruplari) if len(gun_gruplari) > 1 else (0.0, 1.0)
-        
-        # 2. Aylık Mevsimsellik (Kruskal-Wallis)
-        ay_gruplari = [g['Satis_Adedi'].values for _, g in daily.groupby('Ay') if len(g) > 0]
-        kw_ay_stat, kw_ay_p = stats.kruskal(*ay_gruplari) if len(ay_gruplari) > 1 else (0.0, 1.0)
-        
-        # 3. Durağanlık (ADF Birim Kök Testi)
-        try:
-            adf_res = adfuller(y, autolag='AIC')
-            adf_stat, adf_p = adf_res[0], adf_res[1]
-        except Exception:
-            adf_stat, adf_p = 0.0, 1.0
-            
-        # 4. Ramsey RESET (Fonksiyonel Form / Spesifikasyon Testi)
-        try:
-            reset_res = linear_reset(ols_model, power=2, use_f=True)
-            reset_stat, reset_p = float(reset_res.fvalue), float(reset_res.pvalue)
-        except Exception:
-            reset_stat, reset_p = 0.0, 1.0
-            
-        # 5. Klasik Artık ve Otokorelasyon Testleri
-        dw_stat = durbin_watson(ols_model.resid)
-        lb_res = acorr_ljungbox(ols_model.resid, lags=[7], return_df=True)
-        lb_stat, lb_p = float(lb_res['lb_stat'].iloc[0]), float(lb_res['lb_pvalue'].iloc[0])
-        bp_lm, bp_lm_pvalue, _, _ = het_breuschpagan(ols_model.resid, X)
-        jb_stat, jb_pvalue, _, _ = jarque_bera(ols_model.resid)
-        
-        test_df = pd.DataFrame([
-            {
-                "Analiz Kategorisi": "Haftalık Mevsimsellik (Gün Etkisi)",
-                "Test Adı": "Kruskal-Wallis H",
-                "Test İstatistiği": round(kw_gun_stat, 3),
-                "p-değeri": round(kw_gun_p, 4),
-                "İstatistiksel Yorum": "H0 Red: Haftanın günleri arasında anlamlı mevsimsel fark var" if kw_gun_p < 0.05 else "H0 Kabul: Günler arası anlamlı fark yok"
-            },
-            {
-                "Analiz Kategorisi": "Aylık Mevsimsellik (Dönem Etkisi)",
-                "Test Adı": "Kruskal-Wallis H",
-                "Test İstatistiği": round(kw_ay_stat, 3),
-                "p-değeri": round(kw_ay_p, 4),
-                "İstatistiksel Yorum": "H0 Red: Aylar arasında anlamlı mevsimsel dalgalanma var" if kw_ay_p < 0.05 else "H0 Kabul: Aylar arası fark istatistiksel olarak anlamlı değil"
-            },
-            {
-                "Analiz Kategorisi": "Zaman Serisi Durağanlığı",
-                "Test Adı": "Augmented Dickey-Fuller (ADF)",
-                "Test İstatistiği": round(adf_stat, 3),
-                "p-değeri": round(adf_p, 4),
-                "İstatistiksel Yorum": "H0 Red: Seri durağandır (Birim kök yok, sahte regresyon riski düşük)" if adf_p < 0.05 else "H0 Kabul: Seri durağan değil (Trend/gecikme terimleriyle kontrol edildi)"
-            },
-            {
-                "Analiz Kategorisi": "Model Spesifikasyon / Doğrusallık",
-                "Test Adı": "Ramsey RESET (F-Testi)",
-                "Test İstatistiği": round(reset_stat, 3),
-                "p-değeri": round(reset_p, 4),
-                "İstatistiksel Yorum": "H0 Kabul: Fonksiyonel form doğru kurulmuş" if reset_p >= 0.05 else "H0 Red: Doğrusal olmayan etkiler/uç değerler mevcut (RLM ile dengelendi)"
-            },
-            {
-                "Analiz Kategorisi": "1. Derece Otokorelasyon",
-                "Test Adı": "Durbin-Watson",
-                "Test İstatistiği": round(dw_stat, 3),
-                "p-değeri": "-",
-                "İstatistiksel Yorum": "Pozitif otokorelasyon var (< 1.5)" if dw_stat < 1.5 else ("Otokorelasyon yok (1.5 - 2.5)" if dw_stat <= 2.5 else "Negatif otokorelasyon (> 2.5)")
-            },
-            {
-                "Analiz Kategorisi": "Haftalık Gecikmeli Otokorelasyon (Lag=7)",
-                "Test Adı": "Ljung-Box Q",
-                "Test İstatistiği": round(lb_stat, 3),
-                "p-değeri": round(lb_p, 4),
-                "İstatistiksel Yorum": "H0 Kabul: 7 günlük gecikmede artıklar beyaz gürültü (bağımsız)" if lb_p >= 0.05 else "H0 Red: Artıklarda kalıntı otokorelasyon mevcut"
-            },
-            {
-                "Analiz Kategorisi": "Değişen Varyans (Heteroskedastisite)",
-                "Test Adı": "Breusch-Pagan",
-                "Test İstatistiği": round(bp_lm, 3),
-                "p-değeri": round(bp_lm_pvalue, 4),
-                "İstatistiksel Yorum": "H0 Red: Değişen varyans mevcut (RLM kullanımı doğrulandı)" if bp_lm_pvalue < 0.05 else "H0 Kabul: Sabit varyans (Homoskedastisite)"
-            },
-            {
-                "Analiz Kategorisi": "Artıkların Normalliği",
-                "Test Adı": "Jarque-Bera",
-                "Test İstatistiği": round(jb_stat, 3),
-                "p-değeri": round(jb_pvalue, 4),
-                "İstatistiksel Yorum": "H0 Red: Artıklar normal dağılmıyor (Aykırı değerler etkili)" if jb_pvalue < 0.05 else "H0 Kabul: Artıklar normal dağılıyor"
-            }
-        ])
-        st.dataframe(test_df, use_container_width=True, hide_index=True)
-        
-        st.info(
-            "**Metodolojik Not (Neden RLM ve Non-Parametrik Testler Seçildi?):** E-ticaret satış verilerinde kampanya günleri nedeniyle "
-            "sıfır satışlı günler çoğunluktadır ve tekil yüksek siparişler (aykırı değerler) mevcuttur. "
-            "Mevsimsellik analizinde normallik varsayımı sağlanmadığı için klasik ANOVA yerine parametrik olmayan **Kruskal-Wallis H-testi** uygulanmıştır. "
-            "Breusch-Pagan (değişen varyans) ve Jarque-Bera (normallik sapması) testlerindeki varsayım ihlalleri nedeniyle klasik OLS tahminleri "
-            "yanlı hale gelmektedir. Logaritmik dönüşüm sıfır değerlerde geri dönüşüm sapması (smearing bias) yarattığı için, projeksiyonlarda "
-            "aykırı değer ağırlıklarını otomatik baskılayan **Huber T ağırlıklı Robust Regresyon (RLM)** tercih edilmiştir."
-        )
+            gun_ort = daily.groupby(['Gun_Adi'], sort=False)['Satis_Adedi'].mean().reindex(['Pzt', 'Sal', 'Çar', 'Per', '
