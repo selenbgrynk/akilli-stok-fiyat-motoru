@@ -363,4 +363,4 @@ if df is not None:
         with g_col2:
             gun_isimleri = {0: 'Pzt', 1: 'Sal', 2: 'Çar', 3: 'Per', 4: 'Cum', 5: 'Cmt', 6: 'Paz'}
             daily['Gun_Adi'] = daily['Tarih'].dt.dayofweek.map(gun_isimleri)
-            gun_ort = daily.groupby(['Gun_Adi'], sort=False)['Satis_Adedi'].mean().reindex(['Pzt', 'Sal', 'Çar', 'Per', '
+            gun_ort = daily.groupby('Gun_Adi', sort=False)['Satis_Adedi'].mean().reindex(['Pzt', 'Sal', 'Çar', 'Per', 'Cum', 'Cmt', 'Paz']).reset_index()
