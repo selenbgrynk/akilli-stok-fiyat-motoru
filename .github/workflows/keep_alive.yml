@@ -1,0 +1,14 @@
+name: Keep Streamlit App Alive
+
+on:
+  schedule:
+    # Her 6 saatte bir çalışır
+    - cron: '0 */6 * * *'
+  workflow_dispatch: # İstediğinde manuel tetikleyebilmen için
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping Streamlit App
+        run: curl -s -o /dev/null -w "%{http_code}" https://akilli-stok-fiyat-motoru.streamlit.app
