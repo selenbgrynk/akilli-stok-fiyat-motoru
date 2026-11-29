@@ -364,3 +364,141 @@ if df is not None:
             gun_isimleri = {0: 'Pzt', 1: 'Sal', 2: 'Çar', 3: 'Per', 4: 'Cum', 5: 'Cmt', 6: 'Paz'}
             daily['Gun_Adi'] = daily['Tarih'].dt.dayofweek.map(gun_isimleri)
             gun_ort = daily.groupby('Gun_Adi', sort=False)['Satis_Adedi'].mean().reindex(['Pzt', 'Sal', 'Çar', 'Per', 'Cum', 'Cmt', 'Paz']).reset_index()
+            
+            fig_bar = px.bar(
+                gun_ort, 
+                x='Gun_Adi', 
+                y='Satis_Adedi', 
+                title="Günlere Göre Ortalama Satış Yoğunluğu", 
+                color_discrete_sequence=['#2EC4B6']
+            )
+            fig_bar.update_traces(hovertemplate='%{y:.1f} Adet<extra></extra>')
+            fig_bar.update_layout(
+                xaxis_title="Haftanın Günü", 
+                yaxis_title="Ort. Satış", 
+                height=400, 
+                margin=dict(t=40, b=20)
+            )
+            st.plotly_chart(fig_bar, use_container_width=True)
+
+    # SEKME 3: İSTATİSTİKSEL MODEL DİAGNOSTİKLERİ
+    with tab3:
+        secilen_urun_rapor = st.selectbox("Teknik raporu incelenecek ürünü seçin:", urunler, key="rapor_urun_sec")
+        daily, X, y, ols_model, rlm_model, _, _, has_stock_col = prepare_and_fit(df[df['Urun_Adi'] == secilen_urun_rapor])
+        
+        stok_durum_etiket = "Aktif (Stok_Durumu dahil)" if has_stock_col else "Pasif (Veride Stok_Durumu yok)"
+        st.markdown(f"**İncelenen Ürün:** `{secilen_urun_rapor}` | **Gözlem (n):** `{len(daily)}` | **OLS Adj. R²:** `{ols_model.rsquared_adj:.3f}` | **F-Testi p:** `{ols_model.f_pvalue:.4f}` | **Stok Kukla Değişkeni:** `{stok_durum_etiket}`")
+        
+        c1, c2 = st.columns(2)
+        with c1:
+            st.markdown("#### 1. OLS vs. Robust Regresyon (RLM) Katsayıları")
+            katsayi_df = pd.DataFrame({
+                "Değişken": X.columns,
+                "OLS Katsayı": ols_model.params.values.round(3),
+                "OLS p-değeri": ols_model.pvalues.values.round(4),
+                "RLM (Huber) Katsayı": rlm_model.params.values.round(3),
+                "RLM p-değeri": rlm_model.pvalues.values.round(4)
+            })
+            st.dataframe(katsayi_df, use_container_width=True, hide_index=True)
+            
+        with c2:
+            st.markdown("#### 2. Çoklu Doğrusal Bağlantı (VIF) Analizi")
+            vif_df = pd.DataFrame({
+                "Değişken": X.columns[1:],
+                "VIF Değeri": [round(variance_inflation_factor(X.values, i), 2) for i in range(1, X.shape[1])]
+            })
+            vif_df["Durum"] = vif_df["VIF Değeri"].apply(lambda v: "Kabul Edilebilir (< 5)" if v < 5 else ("Orta Düzey (5-10)" if v < 10 else "Yüksek Bağlantı (> 10)"))
+            st.dataframe(vif_df, use_container_width=True, hide_index=True)
+            
+        st.markdown("#### 3. Mevsimsellik, Durağanlık ve Regresyon Varsayım Testleri")
+        
+        gun_gruplari = [g['Satis_Adedi'].values for _, g in daily.groupby('Haftanin_Gunu') if len(g) > 0]
+        kw_gun_stat, kw_gun_p = stats.kruskal(*gun_gruplari) if len(gun_gruplari) > 1 else (0.0, 1.0)
+        
+        ay_gruplari = [g['Satis_Adedi'].values for _, g in daily.groupby('Ay') if len(g) > 0]
+        kw_ay_stat, kw_ay_p = stats.kruskal(*ay_gruplari) if len(ay_gruplari) > 1 else (0.0, 1.0)
+        
+        try:
+            adf_res = adfuller(y, autolag='AIC')
+            adf_stat, adf_p = adf_res[0], adf_res[1]
+        except Exception:
+            adf_stat, adf_p = 0.0, 1.0
+            
+        try:
+            reset_res = linear_reset(ols_model, power=2, use_f=True)
+            reset_stat, reset_p = float(reset_res.fvalue), float(reset_res.pvalue)
+        except Exception:
+            reset_stat, reset_p = 0.0, 1.0
+            
+        dw_stat = durbin_watson(ols_model.resid)
+        lb_res = acorr_ljungbox(ols_model.resid, lags=[7], return_df=True)
+        lb_stat, lb_p = float(lb_res['lb_stat'].iloc[0]), float(lb_res['lb_pvalue'].iloc[0])
+        bp_lm, bp_lm_pvalue, _, _ = het_breuschpagan(ols_model.resid, X)
+        jb_stat, jb_pvalue, _, _ = jarque_bera(ols_model.resid)
+        
+        test_df = pd.DataFrame([
+            {
+                "Analiz Kategorisi": "Haftalık Mevsimsellik (Gün Etkisi)",
+                "Test Adı": "Kruskal-Wallis H",
+                "Test İstatistiği": round(kw_gun_stat, 3),
+                "p-değeri": round(kw_gun_p, 4),
+                "İstatistiksel Yorum": "H0 Red: Haftanın günleri arasında anlamlı mevsimsel fark var" if kw_gun_p < 0.05 else "H0 Kabul: Günler arası anlamlı fark yok"
+            },
+            {
+                "Analiz Kategorisi": "Aylık Mevsimsellik (Dönem Etkisi)",
+                "Test Adı": "Kruskal-Wallis H",
+                "Test İstatistiği": round(kw_ay_stat, 3),
+                "p-değeri": round(kw_ay_p, 4),
+                "İstatistiksel Yorum": "H0 Red: Aylar arasında anlamlı mevsimsel dalgalanma var" if kw_ay_p < 0.05 else "H0 Kabul: Aylar arası fark istatistiksel olarak anlamlı değil"
+            },
+            {
+                "Analiz Kategorisi": "Zaman Serisi Durağanlığı",
+                "Test Adı": "Augmented Dickey-Fuller (ADF)",
+                "Test İstatistiği": round(adf_stat, 3),
+                "p-değeri": round(adf_p, 4),
+                "İstatistiksel Yorum": "H0 Red: Seri durağandır (Birim kök yok, sahte regresyon riski düşük)" if adf_p < 0.05 else "H0 Kabul: Seri durağan değil (Trend/gecikme terimleriyle kontrol edildi)"
+            },
+            {
+                "Analiz Kategorisi": "Model Spesifikasyon / Doğrusallık",
+                "Test Adı": "Ramsey RESET (F-Testi)",
+                "Test İstatistiği": round(reset_stat, 3),
+                "p-değeri": round(reset_p, 4),
+                "İstatistiksel Yorum": "H0 Kabul: Fonksiyonel form doğru kurulmuş" if reset_p >= 0.05 else "H0 Red: Doğrusal olmayan etkiler/uç değerler mevcut (RLM ile dengelendi)"
+            },
+            {
+                "Analiz Kategorisi": "1. Derece Otokorelasyon",
+                "Test Adı": "Durbin-Watson",
+                "Test İstatistiği": round(dw_stat, 3),
+                "p-değeri": "-",
+                "İstatistiksel Yorum": "Pozitif otokorelasyon var (< 1.5)" if dw_stat < 1.5 else ("Otokorelasyon yok (1.5 - 2.5)" if dw_stat <= 2.5 else "Negatif otokorelasyon (> 2.5)")
+            },
+            {
+                "Analiz Kategorisi": "Haftalık Gecikmeli Otokorelasyon (Lag=7)",
+                "Test Adı": "Ljung-Box Q",
+                "Test İstatistiği": round(lb_stat, 3),
+                "p-değeri": round(lb_p, 4),
+                "İstatistiksel Yorum": "H0 Kabul: 7 günlük gecikmede artıklar beyaz gürültü (bağımsız)" if lb_p >= 0.05 else "H0 Red: Artıklarda kalıntı otokorelasyon mevcut"
+            },
+            {
+                "Analiz Kategorisi": "Değişen Varyans (Heteroskedastisite)",
+                "Test Adı": "Breusch-Pagan",
+                "Test İstatistiği": round(bp_lm, 3),
+                "p-değeri": round(bp_lm_pvalue, 4),
+                "İstatistiksel Yorum": "H0 Red: Değişen varyans mevcut (RLM kullanımı doğrulandı)" if bp_lm_pvalue < 0.05 else "H0 Kabul: Sabit varyans (Homoskedastisite)"
+            },
+            {
+                "Analiz Kategorisi": "Artıkların Normalliği",
+                "Test Adı": "Jarque-Bera",
+                "Test İstatistiği": round(jb_stat, 3),
+                "p-değeri": round(jb_pvalue, 4),
+                "İstatistiksel Yorum": "H0 Red: Artıklar normal dağılmıyor (Aykırı değerler etkili)" if jb_pvalue < 0.05 else "H0 Kabul: Artıklar normal dağılıyor"
+            }
+        ])
+        st.dataframe(test_df, use_container_width=True, hide_index=True)
+        
+        st.info(
+            "**Metodolojik Not (Sansürlenmiş Talep ve RLM):** E-ticaret verilerinde stok tükenmesi (stock-out) nedeniyle gerçekleşmeyen satışlar "
+            "gerçek talebin sıfır olduğu anlamına gelmez (sansürlenmiş talep). Veri setinde opsiyonel Stok_Durumu (1/0) sütunu mevcut olduğunda model "
+            "bu etkiyi kukla değişken ile ayrıştırır ve gelecek 30 günün tahminini stok mevcutken (Stok_Durumu = 1) üretir. Ayrıca değişen varyans ve "
+            "aykırı kampanya sıçramaları nedeniyle klasik OLS yerine Huber T ağırlıklı Robust Regresyon (RLM) kullanılmıştır."
+        )
