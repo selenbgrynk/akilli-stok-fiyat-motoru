@@ -2,13 +2,35 @@ name: Keep Streamlit App Alive
 
 on:
   schedule:
-    # Her 6 saatte bir çalışır
     - cron: '0 */6 * * *'
-  workflow_dispatch: # İstediğinde manuel tetikleyebilmen için
+  workflow_dispatch:
 
 jobs:
   ping:
     runs-on: ubuntu-latest
     steps:
-      - name: Ping Streamlit App
-        run: curl -s -o /dev/null -w "%{http_code}" https://akilli-stok-fiyat-motoru.streamlit.app
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install Playwright
+        run: |
+          pip install playwright
+          playwright install chromium
+      - name: Visit App and Wake Up if Sleeping
+        run: |
+          python -c "
+          from playwright.sync_api import sync_playwright
+          with sync_playwright() as p:
+              browser = p.chromium.launch()
+              page = browser.new_page()
+              page.goto('https://akilli-stok-fiyat-motoru.streamlit.app', timeout=60000)
+              page.wait_for_timeout(5000)
+              btn = page.get_by_role('button', name='Yes, get this app back up!')
+              if btn.is_visible():
+                  btn.click()
+                  page.wait_for_timeout(20000)
+              else:
+                  page.wait_for_timeout(10000)
+              browser.close()
+          "
